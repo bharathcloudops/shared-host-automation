@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+
+#==============================================================================
+# SHARED WEB SERVICE DEPLOYMENT ON K3S
+#==============================================================================
+
+set -euo pipefail
+set +x
+umask 077
+
+#==============================================================================
+# DEPLOYMENT INPUTS
+#==============================================================================
+
+mode="${1:-}"
+release="${2:-}"
+image="${3:-}"
+hostname="${4:-}"
+chart_repository="${5:-}"
+chart_version="${6:-}"
+chart_sha256="${7:-}"
+port="${8:-}"
+readiness_path="${9:-}"
+run_as_user="${10:-}"
+site_url="${11:-}"
+
+#==============================================================================
+# FAIL CLOSED INPUT VALIDATION
+#==============================================================================
+
+fail() {
+  printf '%s\n' "$1" >&2
+  exit 1
+}
+
+[[ "$mode" =~ ^(validate|deploy|status)$ ]] || fail 'Mode must be validate, deploy, or status.'
+[[ "$release" =~ ^[a-z][a-z0-9-]{1,38}$ ]] || fail 'Invalid release name.'
+[[ "$image" =~ ^ghcr\.io/[a-z0-9._/-]+@sha256:[a-f0-9]{64}$ ]] || fail 'An immutable GHCR image digest is required.'
+[[ "$hostname" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || fail 'Invalid hostname.'
+[[ "$chart_repository" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail 'Invalid chart repository.'
+[[ "$chart_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Invalid chart version.'
+[[ "$chart_sha256" =~ ^[a-f0-9]{64}$ ]] || fail 'Invalid chart checksum.'
+[[ "$port" =~ ^[0-9]{2,5}$ ]] || fail 'Invalid port.'
+[[ "$readiness_path" =~ ^/[A-Za-z0-9/_.-]*$ ]] || fail 'Invalid readiness path.'
+[[ "$run_as_user" =~ ^[0-9]{3,5}$ ]] || fail 'Invalid user id.'
+[[ "$site_url" =~ ^https://[a-z0-9.-]+$ ]] || fail 'Invalid site URL.'
+[[ "$EUID" == 0 ]] || fail 'Root is required.'
+
+#==============================================================================
+# CLUSTER TOOLING AND TEMPORARY WORKSPACE
+#==============================================================================
+
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+helm_version=v3.17.3
+helm_sha256=7944e3defd386c76fd92d9e6fec5c2d65a323f6fadc19bfb5e704e3eee10348e
+namespace="$release"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+kubectl() {
+  k3s kubectl "$@"
+}
+
+if [[ "$mode" == status ]]; then
+  kubectl get deployment,service,ingress,pods --namespace "$namespace"
+  exit 0
+fi
+
+#==============================================================================
+# PINNED HELM CLIENT
+#==============================================================================
+
+if ! command -v helm >/dev/null 2>&1; then
+  curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+    "https://get.helm.sh/helm-$helm_version-linux-arm64.tar.gz" --output "$work/helm.tar.gz"
+  printf '%s  %s\n' "$helm_sha256" "$work/helm.tar.gz" | sha256sum --check --status
+  tar --extract --gzip --file "$work/helm.tar.gz" --directory "$work" --strip-components=1 linux-arm64/helm
+  install --owner root --group root --mode 0755 "$work/helm" /usr/local/bin/helm
+fi
+
+#==============================================================================
+# PINNED AND VERIFIED SHARED CHART
+#==============================================================================
+
+archive="$work/web-service-$chart_version.tgz"
+curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
+  "https://github.com/$chart_repository/releases/download/v$chart_version/web-service-$chart_version.tgz" --output "$archive"
+printf '%s  %s\n' "$chart_sha256" "$archive" | sha256sum --check --status
+
+if [[ "$mode" == validate ]]; then
+  helm template "$release" "$archive" --namespace "$namespace" \
+    --set image="$image" --set runtimeSecret="$release-runtime" >/dev/null
+  printf 'web_service=validated\n'
+  exit 0
+fi
+
+#==============================================================================
+# DEDICATED NAMESPACE AND RUNTIME SECRET
+#==============================================================================
+
+kubectl create namespace "$namespace" --dry-run=client --output yaml | kubectl apply --filename - >/dev/null
+kubectl create secret generic "$release-runtime" --namespace "$namespace" \
+  --from-literal=NEXT_PUBLIC_SITE_URL="$site_url" --dry-run=client --output yaml | kubectl apply --filename - >/dev/null
+
+#==============================================================================
+# HELM RELEASE AND ROLLOUT VERIFICATION
+#==============================================================================
+
+helm upgrade --install "$release" "$archive" --namespace "$namespace" \
+  --set image="$image" \
+  --set runtimeSecret="$release-runtime" \
+  --set replicas=1 \
+  --set port="$port" \
+  --set readinessPath="$readiness_path" \
+  --set runAsUser="$run_as_user" \
+  --set runAsGroup="$run_as_user" \
+  --set database.enabled=false \
+  --set migration.enabled=false \
+  --set ingress.enabled=true \
+  --set ingress.hostname="$hostname" \
+  --wait --timeout 5m >/dev/null
+kubectl rollout status "deployment/$release" --namespace "$namespace" --timeout 120s >/dev/null
+
+#==============================================================================
+# INGRESS PROBE
+#==============================================================================
+
+status=$(curl --silent --output /dev/null --write-out '%{http_code}' --retry 5 --retry-delay 3 --retry-connrefused \
+  --header "Host: $hostname" http://127.0.0.1:80/)
+[[ "$status" == 200 ]] || fail "Ingress probe returned $status."
+printf 'web_service=ready\n'
