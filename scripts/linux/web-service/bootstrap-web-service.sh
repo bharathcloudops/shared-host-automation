@@ -37,4 +37,4 @@ tar --extract --gzip --file "$temporary_root/source.tar.gz" \
 # WEB SERVICE DEPLOYMENT
 #==============================================================================
 
-bash "$temporary_root/source/scripts/linux/web-service/deploy-web-service.sh" "$@"
+sudo -n bash "$temporary_root/source/scripts/linux/web-service/deploy-web-service.sh" "$@"
