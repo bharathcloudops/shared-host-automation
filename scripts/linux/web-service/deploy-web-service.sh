@@ -23,6 +23,7 @@ port="${8:-}"
 readiness_path="${9:-}"
 run_as_user="${10:-}"
 site_url="${11:-}"
+registry_credentials="${12:-}"
 
 #==============================================================================
 # FAIL CLOSED INPUT VALIDATION
@@ -45,6 +46,9 @@ fail() {
 [[ "$run_as_user" =~ ^[0-9]{3,5}$ ]] || fail 'Invalid user id.'
 [[ "$site_url" =~ ^https://[a-z0-9.-]+$ ]] || fail 'Invalid site URL.'
 [[ "$EUID" == 0 ]] || fail 'Root is required.'
+if [[ -n "$registry_credentials" ]]; then
+  jq -e '(.username | type == "string" and length > 0) and (.token | type == "string" and length > 0)' <<< "$registry_credentials" >/dev/null || fail 'Registry credentials must be JSON with username and token.'
+fi
 
 #==============================================================================
 # CLUSTER TOOLING AND TEMPORARY WORKSPACE
@@ -103,12 +107,30 @@ kubectl create secret generic "$release-runtime" --namespace "$namespace" \
   --from-literal=NEXT_PUBLIC_SITE_URL="$site_url" --dry-run=client --output yaml | kubectl apply --filename - >/dev/null
 
 #==============================================================================
+# PRIVATE REGISTRY PULL SECRET
+#==============================================================================
+
+registry_arguments=()
+if [[ -n "$registry_credentials" ]]; then
+  jq -n --argjson credentials "$registry_credentials" '{auths: {"ghcr.io": {
+    username: $credentials.username,
+    password: $credentials.token,
+    auth: (($credentials.username + ":" + $credentials.token) | @base64)
+  }}}' > "$work/dockerconfig.json"
+  kubectl create secret generic "$release-registry" --namespace "$namespace" \
+    --type kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson="$work/dockerconfig.json" \
+    --dry-run=client --output yaml | kubectl apply --filename - >/dev/null
+  registry_arguments=(--set registrySecret="$release-registry")
+fi
+
+#==============================================================================
 # HELM RELEASE AND ROLLOUT VERIFICATION
 #==============================================================================
 
 helm upgrade --install "$release" "$archive" --namespace "$namespace" \
   --set image="$image" \
   --set runtimeSecret="$release-runtime" \
+  "${registry_arguments[@]}" \
   --set replicas=1 \
   --set port="$port" \
   --set readinessPath="$readiness_path" \
