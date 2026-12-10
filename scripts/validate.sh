@@ -22,12 +22,14 @@ node_manager_script="$repository_root/scripts/linux/monitoring/manage-node-monit
 backup_bootstrap_script="$repository_root/scripts/linux/backup/bootstrap-backups.sh"
 backup_manager_script="$repository_root/scripts/linux/backup/manage-backups.sh"
 reboot_verify_script="$repository_root/scripts/linux/maintenance/verify-reboot.sh"
+web_service_bootstrap="$repository_root/scripts/linux/web-service/bootstrap-web-service.sh"
+web_service_deploy="$repository_root/scripts/linux/web-service/deploy-web-service.sh"
 
 #==============================================================================
 # REQUIRED FILES
 #==============================================================================
 
-for required_file in "$bootstrap_script" "$installer_script" "$node_bootstrap_script" "$node_manager_script" "$backup_bootstrap_script" "$backup_manager_script" "$reboot_verify_script"; do
+for required_file in "$bootstrap_script" "$installer_script" "$node_bootstrap_script" "$node_manager_script" "$backup_bootstrap_script" "$backup_manager_script" "$reboot_verify_script" "$web_service_bootstrap" "$web_service_deploy"; do
   if [[ ! -f "$required_file" ]]; then
     printf 'Missing required file: %s\n' "$required_file" >&2
     exit 1
@@ -171,6 +173,17 @@ fi
 if ! grep -Fq 'iptables -A CLOUDFLARED_METRICS' "$installer_script" || \
   ! grep -Fq 'cloudflared-metrics-firewall.service' "$installer_script"; then
   printf 'Cloudflared metrics must use a source-restricted firewall rule.\n' >&2
+  exit 1
+fi
+
+#==============================================================================
+# WEB SERVICE SCRIPT VALIDATION
+#==============================================================================
+
+bash -n "$web_service_bootstrap"
+bash -n "$web_service_deploy"
+if (( $(wc -c < "$web_service_bootstrap") > 3072 )); then
+  printf 'Web service bootstrap exceeds the OCI inline command budget.\n' >&2
   exit 1
 fi
 
