@@ -233,3 +233,7 @@ RELEASE POLICY
 - Tags are immutable and must not be moved or deleted.
 - Script changes require shell validation before release.
 - Secrets must be injected at runtime and must not be committed, printed, or included in workflow artifacts.
+
+## Web service deployment
+
+`scripts/linux/web-service/deploy-web-service.sh` installs a pinned `web-service` chart release on K3s. Positional inputs after the mode are the release, image digest, hostname, chart repository, chart version, chart checksum, port, readiness path, user id and site URL. The twelfth input is an optional data volume size such as `1Gi`. When it is set the chart creates a retained claim mounted at `/data`. Leave it empty for no volume. The registry pull credential is appended by the pipeline template as the final input.
