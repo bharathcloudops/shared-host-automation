@@ -23,7 +23,8 @@ port="${8:-}"
 readiness_path="${9:-}"
 run_as_user="${10:-}"
 site_url="${11:-}"
-registry_credentials="${12:-}"
+data_volume_size="${12:-}"
+registry_credentials="${13:-}"
 
 #==============================================================================
 # FAIL CLOSED INPUT VALIDATION
@@ -45,6 +46,7 @@ fail() {
 [[ "$readiness_path" =~ ^/[A-Za-z0-9/_.-]*$ ]] || fail 'Invalid readiness path.'
 [[ "$run_as_user" =~ ^[0-9]{3,5}$ ]] || fail 'Invalid user id.'
 [[ "$site_url" =~ ^https://[a-z0-9.-]+$ ]] || fail 'Invalid site URL.'
+[[ "$data_volume_size" =~ ^([1-9][0-9]{0,2}Gi)?$ ]] || fail 'Invalid data volume size.'
 [[ "$EUID" == 0 ]] || fail 'Root is required.'
 if [[ -n "$registry_credentials" ]]; then
   jq -e '(.username | type == "string" and length > 0) and (.token | type == "string" and length > 0)' <<< "$registry_credentials" >/dev/null || fail 'Registry credentials must be JSON with username and token.'
@@ -83,6 +85,15 @@ if ! command -v helm >/dev/null 2>&1; then
 fi
 
 #==============================================================================
+# OPTIONAL RETAINED DATA VOLUME FOR THE APPLICATION
+#==============================================================================
+
+data_volume_arguments=()
+if [[ -n "$data_volume_size" ]]; then
+  data_volume_arguments=(--set persistence.enabled=true --set persistence.size="$data_volume_size")
+fi
+
+#==============================================================================
 # PINNED AND VERIFIED SHARED CHART
 #==============================================================================
 
@@ -93,7 +104,7 @@ printf '%s  %s\n' "$chart_sha256" "$archive" | sha256sum --check --status
 
 if [[ "$mode" == validate ]]; then
   helm template "$release" "$archive" --namespace "$namespace" \
-    --set image="$image" --set runtimeSecret="$release-runtime" >/dev/null
+    --set image="$image" --set runtimeSecret="$release-runtime" "${data_volume_arguments[@]}" >/dev/null
   printf 'web_service=validated\n'
   exit 0
 fi
@@ -131,6 +142,7 @@ helm upgrade --install "$release" "$archive" --namespace "$namespace" \
   --set image="$image" \
   --set runtimeSecret="$release-runtime" \
   "${registry_arguments[@]}" \
+  "${data_volume_arguments[@]}" \
   --set replicas=1 \
   --set port="$port" \
   --set readinessPath="$readiness_path" \
