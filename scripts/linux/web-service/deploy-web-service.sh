@@ -171,7 +171,12 @@ kubectl rollout status "deployment/$release" --namespace "$namespace" --timeout 
 # INGRESS PROBE
 #==============================================================================
 
-status=$(curl --silent --output /dev/null --write-out '%{http_code}' --retry 5 --retry-delay 3 --retry-connrefused \
-  --header "Host: $hostname" http://127.0.0.1:80/)
+status=000
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  status=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 10 \
+    --header "Host: $hostname" http://127.0.0.1:80/ || true)
+  [[ "$status" == 200 ]] && break
+  sleep 3
+done
 [[ "$status" == 200 ]] || fail "Ingress probe returned $status."
 printf 'web_service=ready\n'
