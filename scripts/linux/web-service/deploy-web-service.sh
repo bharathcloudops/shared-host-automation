@@ -25,6 +25,7 @@ run_as_user="${10:-}"
 site_url="${11:-}"
 data_volume_size="${12:-}"
 registry_credentials="${13:-}"
+runtime_secrets="${14:-}"
 
 #==============================================================================
 # FAIL CLOSED INPUT VALIDATION
@@ -50,6 +51,10 @@ fail() {
 [[ "$EUID" == 0 ]] || fail 'Root is required.'
 if [[ -n "$registry_credentials" ]]; then
   jq -e '(.username | type == "string" and length > 0) and (.token | type == "string" and length > 0)' <<< "$registry_credentials" >/dev/null || fail 'Registry credentials must be JSON with username and token.'
+fi
+
+if [[ -n "$runtime_secrets" ]]; then
+  jq -e 'type == "object" and length > 0 and all(to_entries[]; (.key | test("^[A-Z][A-Z0-9_]{1,63}$")) and (.key != "NEXT_PUBLIC_SITE_URL") and (.value | type == "string" and length > 0))' <<< "$runtime_secrets" >/dev/null || fail 'Runtime secrets must be a JSON object of uppercase names and non-empty string values.'
 fi
 
 #==============================================================================
@@ -114,8 +119,12 @@ fi
 #==============================================================================
 
 kubectl create namespace "$namespace" --dry-run=client --output yaml | kubectl apply --filename - >/dev/null
+printf 'NEXT_PUBLIC_SITE_URL=%s\n' "$site_url" > "$work/runtime.env"
+if [[ -n "$runtime_secrets" ]]; then
+  jq -r 'to_entries[] | "\(.key)=\(.value)"' <<< "$runtime_secrets" >> "$work/runtime.env"
+fi
 kubectl create secret generic "$release-runtime" --namespace "$namespace" \
-  --from-literal=NEXT_PUBLIC_SITE_URL="$site_url" --dry-run=client --output yaml | kubectl apply --filename - >/dev/null
+  --from-env-file="$work/runtime.env" --dry-run=client --output yaml | kubectl apply --filename - >/dev/null
 
 #==============================================================================
 # PRIVATE REGISTRY PULL SECRET
@@ -153,6 +162,9 @@ helm upgrade --install "$release" "$archive" --namespace "$namespace" \
   --set ingress.enabled=true \
   --set ingress.hostname="$hostname" \
   --wait --timeout 5m >/dev/null
+if [[ -n "$runtime_secrets" ]]; then
+  kubectl rollout restart "deployment/$release" --namespace "$namespace" >/dev/null
+fi
 kubectl rollout status "deployment/$release" --namespace "$namespace" --timeout 120s >/dev/null
 
 #==============================================================================
