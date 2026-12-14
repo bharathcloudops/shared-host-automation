@@ -123,8 +123,15 @@ printf 'NEXT_PUBLIC_SITE_URL=%s\n' "$site_url" > "$work/runtime.env"
 if [[ -n "$runtime_secrets" ]]; then
   jq -r 'to_entries[] | "\(.key)=\(.value)"' <<< "$runtime_secrets" >> "$work/runtime.env"
 fi
+runtime_hash=$(sha256sum "$work/runtime.env" | cut -d' ' -f1)
+previous_hash=$(kubectl get secret "$release-runtime" --namespace "$namespace" \
+  --output jsonpath='{.metadata.annotations.runtime-env-sha256}' 2>/dev/null || true)
+previous_image=$(kubectl get deployment "$release" --namespace "$namespace" \
+  --output jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
 kubectl create secret generic "$release-runtime" --namespace "$namespace" \
   --from-env-file="$work/runtime.env" --dry-run=client --output yaml | kubectl apply --filename - >/dev/null
+kubectl annotate secret "$release-runtime" --namespace "$namespace" --overwrite \
+  "runtime-env-sha256=$runtime_hash" >/dev/null
 
 #==============================================================================
 # PRIVATE REGISTRY PULL SECRET
@@ -162,7 +169,7 @@ helm upgrade --install "$release" "$archive" --namespace "$namespace" \
   --set ingress.enabled=true \
   --set ingress.hostname="$hostname" \
   --wait --timeout 5m >/dev/null
-if [[ -n "$runtime_secrets" ]]; then
+if [[ "$runtime_hash" != "$previous_hash" && "$previous_image" == "$image" ]]; then
   kubectl rollout restart "deployment/$release" --namespace "$namespace" >/dev/null
 fi
 kubectl rollout status "deployment/$release" --namespace "$namespace" --timeout 120s >/dev/null
