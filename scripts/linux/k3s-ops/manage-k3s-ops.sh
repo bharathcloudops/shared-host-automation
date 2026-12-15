@@ -18,7 +18,7 @@ page="${5:-1}"
 confirm="${6:-}"
 
 read_actions='overview|nodes|namespaces|capacity|top|pods|deployments|services|ingress|events|pvc|secret-names|describe|logs|helm-list|helm-status'
-write_actions='restart|scale|rollback|delete-pod'
+write_actions='restart|scale|rollback|delete-pod|decommission'
 name_pattern='^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$'
 
 #==============================================================================
@@ -74,9 +74,49 @@ if [[ "$action" =~ ^($write_actions)$ ]]; then
   require_namespace
   require_name
   [[ "$namespace" != "kube-system" ]] || fail "kube-system cannot be changed"
+  if [[ "$action" == "decommission" ]]; then
+    [[ "$name" == "$namespace" ]] || fail "the name must equal the namespace for decommission"
+    [[ ! "$namespace" =~ ^(default|kube-.*|vrelton)$ ]] || fail "$namespace is protected from decommission"
+  fi
   expected_confirmation="$action:$namespace/$name"
   [[ "$confirm" == "$expected_confirmation" ]] || fail "confirmation must equal $expected_confirmation"
 fi
+
+#==============================================================================
+# NAMESPACE DECOMMISSION
+#==============================================================================
+
+decommission_namespace() {
+  local release volume
+  local releases=0
+  local -a volumes=()
+
+  kubectl_run get namespace "$namespace" >/dev/null 2>&1 || fail "namespace $namespace was not found"
+
+  while IFS= read -r release; do
+    [[ -n "$release" ]] || continue
+    helm uninstall "$release" --namespace "$namespace" --wait --timeout 120s
+    releases=$((releases + 1))
+  done < <(helm list --namespace "$namespace" --short)
+
+  while IFS= read -r volume; do
+    [[ -n "$volume" ]] && volumes+=("$volume")
+  done < <(kubectl_run get pvc --namespace "$namespace" -o jsonpath='{range .items[*]}{.spec.volumeName}{"\n"}{end}')
+
+  for volume in ${volumes[@]+"${volumes[@]}"}; do
+    kubectl_run patch pv "$volume" --type merge -p '{"spec":{"persistentVolumeReclaimPolicy":"Delete"}}'
+  done
+
+  kubectl_run delete namespace "$namespace" --wait=true --timeout=240s
+
+  for volume in ${volumes[@]+"${volumes[@]}"}; do
+    kubectl_run delete pv "$volume" --ignore-not-found --wait=true --timeout=120s
+  done
+
+  printf 'decommissioned namespace=%s releases=%s volumes=%s\n' "$namespace" "$releases" "${#volumes[@]}"
+  printf 'remaining_storage_directories=%s\n' \
+    "$(find /var/lib/rancher/k3s/storage -maxdepth 1 -name "*_${namespace}_*" 2>/dev/null | wc -l | tr -d ' ')"
+}
 
 #==============================================================================
 # READ ACTIONS
@@ -178,6 +218,9 @@ run_action() {
       ;;
     delete-pod)
       kubectl_run delete pod "$name" --namespace "$namespace" --wait=false
+      ;;
+    decommission)
+      decommission_namespace
       ;;
   esac
 }
