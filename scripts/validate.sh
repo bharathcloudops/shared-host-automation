@@ -188,6 +188,27 @@ if (( $(wc -c < "$web_service_bootstrap") > 3072 )); then
 fi
 
 #==============================================================================
+# K3S AND DATABASE OPERATIONS CONTRACT VALIDATION
+#==============================================================================
+
+for operations_area in k3s-ops database-ops; do
+  for operations_script in "$repository_root/scripts/linux/$operations_area"/*.sh; do
+    bash -n "$operations_script"
+  done
+done
+operations_arguments=$(jq -cn '["bharathcloudops/shared-host-automation","v0.3.22","describe","ignitox","wordpress-0","pod","1","describe:ignitox/wordpress-0"]')
+for operations_area in k3s-ops database-ops; do
+  operations_argument_line=$(jq -r '[.[] | @sh] | "set -- " + join(" ")' <<< "$operations_arguments")
+  operations_rendered_size=$(printf '%s\n%s' "$operations_argument_line" "$(cat "$repository_root/scripts/linux/$operations_area/bootstrap-$operations_area.sh")" | wc -c | tr -d ' ')
+  if (( operations_rendered_size > 4096 )); then
+    printf 'Rendered %s bootstrap exceeds the OCI 4096-byte inline limit.\n' "$operations_area" >&2
+    exit 1
+  fi
+done
+bash "$repository_root/tests/test-k3s-ops.sh" >/dev/null
+bash "$repository_root/tests/test-database-ops.sh" >/dev/null
+
+#==============================================================================
 # VALIDATION RESULT
 #==============================================================================
 
