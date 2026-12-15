@@ -50,6 +50,7 @@ if bash "$manager" mariadb create-database ignitox shop '' 1 wrong 2>/dev/null; 
   exit 1
 fi
 bash "$manager" mariadb create-database ignitox shop '' 1 create-database:ignitox/shop >/dev/null
+bash "$manager" oci-mysql create-database 10.10.20.5 shop '' 1 create-database:oci-mysql/shop "$secret_value" >/dev/null
 if bash "$manager" mariadb table-sizes ignitox 'x;drop' '' 1 2>/dev/null; then
   printf 'Invalid database names must fail.\n' >&2
   exit 1

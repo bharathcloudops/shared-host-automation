@@ -65,11 +65,13 @@ export KUBECONFIG="${KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
 #==============================================================================
 
 if [[ "$action" =~ ^($write_actions)$ ]]; then
+  confirmation_scope="$target"
+  [[ "$engine" != "oci-mysql" ]] || confirmation_scope="oci-mysql"
   if [[ "$action" == "create-database" ]]; then
     [[ -n "$database" ]] || fail "a database name is required"
-    expected_confirmation="$action:$target/$database"
+    expected_confirmation="$action:$confirmation_scope/$database"
   else
-    expected_confirmation="$action:$target"
+    expected_confirmation="$action:$confirmation_scope"
   fi
   [[ "$confirm" == "$expected_confirmation" ]] || fail "confirmation must equal $expected_confirmation"
 fi
