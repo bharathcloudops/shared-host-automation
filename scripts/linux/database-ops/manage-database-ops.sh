@@ -19,7 +19,7 @@ page="${6:-1}"
 confirm="${7:-}"
 admin_password="${8:-}"
 
-read_actions='health|list-databases|list-users|sizes|connections|table-sizes'
+read_actions='health|connectivity|list-databases|list-users|sizes|connections|table-sizes'
 write_actions='create-database|backup-now'
 name_pattern='^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$'
 
@@ -45,6 +45,7 @@ if [[ "$engine" == "oci-mysql" ]]; then
 else
   [[ "$target" =~ $name_pattern ]] || fail "invalid namespace"
 fi
+[[ "$engine" == "oci-mysql" || "$action" != "connectivity" ]] || fail "connectivity is only available for oci-mysql"
 [[ "$engine" != "postgres" || "$action" != "backup-now" ]] || fail "backup-now is only available for in-cluster WordPress MariaDB"
 
 for required_command in awk jq; do
@@ -82,6 +83,7 @@ fi
 
 mysql_sql() {
   case "$action" in
+    connectivity) printf 'SELECT 1' ;;
     health) printf "SHOW GLOBAL STATUS WHERE Variable_name IN ('Uptime','Threads_connected','Max_used_connections','Questions','Slow_queries','Aborted_connects')" ;;
     list-databases) printf 'SELECT schema_name FROM information_schema.schemata ORDER BY schema_name' ;;
     list-users) printf 'SELECT user, host FROM mysql.user ORDER BY user, host' ;;
@@ -138,10 +140,27 @@ run_postgres() {
     "$postgres_remote_script" "$(postgres_sql)" "$database"
 }
 
+check_mysql_port() {
+  if timeout 8 bash -c "exec 3<>/dev/tcp/$target/3306" 2>/dev/null; then
+    printf 'mysql_tcp=reachable %s:3306\n' "$target"
+  else
+    printf 'mysql_tcp=unreachable %s:3306 from the K3s host\n' "$target"
+    return 1
+  fi
+}
+
 run_oci_mysql() {
+  check_mysql_port || return 1
+  [[ "$action" != "connectivity" ]] || return 0
+  local client_status=0
   printf '%s\n' "$admin_password" | "${kubectl_command[@]}" run "database-ops-$RANDOM" \
-    --namespace default --rm --stdin --quiet --restart=Never --image=mysql:8.4 \
-    --command -- sh -c "$mysql_remote_script" "$(mysql_sql)" "$target"
+    --namespace default --rm --stdin --restart=Never --image=mysql:8.4 \
+    --pod-running-timeout=4m \
+    --command -- sh -c "$mysql_remote_script" "$(mysql_sql)" "$target" 2>&1 || client_status=$?
+  if (( client_status != 0 )); then
+    printf 'mysql_client_exit=%s\n' "$client_status"
+    return "$client_status"
+  fi
 }
 
 run_backup() {

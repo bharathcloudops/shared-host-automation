@@ -21,7 +21,8 @@ cat > "$temporary_root/bin/kubectl" <<'MOCK'
 printf '%s\n' "$*" >> "$KUBECTL_LOG"
 printf 'db_one\ndb_two\n'
 MOCK
-chmod +x "$temporary_root/bin/kubectl"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$temporary_root/bin/timeout"
+chmod +x "$temporary_root/bin/kubectl" "$temporary_root/bin/timeout"
 export PATH="$temporary_root/bin:$PATH"
 export KUBECTL_LOG="$temporary_root/kubectl.log"
 
@@ -57,6 +58,11 @@ if bash "$manager" mariadb table-sizes ignitox 'x;drop' '' 1 2>/dev/null; then
 fi
 if bash "$manager" postgres backup-now ignitox '' '' 1 backup-now:ignitox 2>/dev/null; then
   printf 'backup-now must be limited to WordPress MariaDB.\n' >&2
+  exit 1
+fi
+bash "$manager" oci-mysql connectivity 10.10.20.5 '' '' 1 '' "$secret_value" | grep -q 'mysql_tcp=reachable'
+if bash "$manager" mariadb connectivity ignitox 2>/dev/null; then
+  printf 'connectivity must be limited to oci-mysql.\n' >&2
   exit 1
 fi
 if bash "$manager" mongodb health ignitox 2>/dev/null; then
