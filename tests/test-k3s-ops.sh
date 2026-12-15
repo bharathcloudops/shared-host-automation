@@ -28,7 +28,12 @@ else
   printf 'mock %s\n' "$*"
 fi
 MOCK
-chmod +x "$temporary_root/bin/kubectl"
+cat > "$temporary_root/bin/helm" <<'MOCK'
+#!/usr/bin/env bash
+if [[ "$1" == list ]]; then printf 'wordpress\n'; fi
+printf 'helm %s\n' "$*" >&2
+MOCK
+chmod +x "$temporary_root/bin/kubectl" "$temporary_root/bin/helm"
 export PATH="$temporary_root/bin:$PATH"
 
 #==============================================================================
@@ -68,6 +73,19 @@ if bash "$manager" pods '../x' 2>/dev/null; then
 fi
 if bash "$manager" scale vrelton vrelton 9 1 scale:vrelton/vrelton 2>/dev/null; then
   printf 'Replica counts above five must fail.\n' >&2
+  exit 1
+fi
+
+decommission_output=$(bash "$manager" decommission ignitox ignitox '' 1 decommission:ignitox/ignitox)
+grep -q 'decommissioned namespace=ignitox' <<< "$decommission_output"
+for protected in vrelton default kube-public; do
+  if bash "$manager" decommission "$protected" "$protected" '' 1 "decommission:$protected/$protected" 2>/dev/null; then
+    printf 'Protected namespace %s must not be decommissioned.\n' "$protected" >&2
+    exit 1
+  fi
+done
+if bash "$manager" decommission ignitox other '' 1 decommission:ignitox/other 2>/dev/null; then
+  printf 'The name must equal the namespace.\n' >&2
   exit 1
 fi
 
