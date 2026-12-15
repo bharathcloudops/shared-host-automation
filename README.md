@@ -31,7 +31,7 @@ AVAILABLE SCRIPTS
 | `scripts/linux/k3s-ops/bootstrap-k3s-ops.sh` | Download an immutable release within the OCI Run Command payload limit |
 | `scripts/linux/k3s-ops/manage-k3s-ops.sh` | Read cluster state (nodes, pods, deployments, events, capacity, logs, Helm) and run confirmed restart, scale, rollback, or pod deletion |
 | `scripts/linux/database-ops/bootstrap-database-ops.sh` | Download an immutable release within the OCI Run Command payload limit |
-| `scripts/linux/database-ops/manage-database-ops.sh` | Inspect in-cluster MariaDB, in-cluster PostgreSQL, and OCI MySQL, create databases, and start WordPress backups |
+| `scripts/linux/database-ops/manage-database-ops.sh` | Inspect in-cluster MariaDB and PostgreSQL, create databases, and start WordPress backups |
 | `scripts/linux/oci/bootstrap-oracle-cloud-agent.sh` | Install and validate required Oracle Cloud Agent plugins |
 
 <!--
@@ -237,7 +237,7 @@ Both areas follow the bootstrap and manager pattern, so the inline OCI Run Comma
 
 `manage-k3s-ops.sh` takes `action namespace name extra page confirm`. Read actions are `overview`, `nodes`, `namespaces`, `capacity`, `top`, `pods`, `deployments`, `services`, `ingress`, `events`, `pvc`, `secret-names`, `describe`, `logs`, `helm-list` and `helm-status`. Changing actions are `restart`, `scale`, `rollback`, `delete-pod` and `decommission`. `decommission` uninstalls every Helm release in a namespace, deletes the namespace and its persistent volumes, and refuses `default`, `kube-*` and `vrelton`. A change needs `confirm` equal to `action:namespace/name`, and `kube-system` can never be changed. Secret values and Helm values are never printed.
 
-`manage-database-ops.sh` takes `engine action target database release page confirm` and an optional administrator password as the eighth input. Engines are `mariadb` (the `mariadb-0` pod in a WordPress namespace), `postgres` (the `<release>-postgres-0` pod) and `oci-mysql` (a private host reached through a short-lived pod, with the password sent on standard input). In-cluster engines use the credentials already inside the pod. Actions are `health`, `connectivity` (OCI MySQL port check from the K3s host), `list-databases`, `list-users`, `sizes`, `connections`, `table-sizes`, plus confirmed `create-database` and `backup-now`. `backup-now` starts the WordPress backup CronJob as a one-off Job.
+`manage-database-ops.sh` takes `engine action target database release page confirm`. Engines are `mariadb` (the `mariadb-0` pod in a WordPress namespace) and `postgres` (the `<release>-postgres-0` pod). In-cluster engines use the credentials already inside the pod. Actions are `health`, `list-databases`, `list-users`, `sizes`, `connections`, `table-sizes`, plus confirmed `create-database` and `backup-now`. `backup-now` starts the WordPress backup CronJob as a one-off Job.
 
 OCI Run Command returns about 1,024 characters per execution, so both managers print line-aligned pages of at most 860 characters and the `page` input selects one. The first line reports `page=N/total`.
 

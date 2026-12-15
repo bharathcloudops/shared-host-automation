@@ -17,9 +17,8 @@ database="${4:-}"
 release="${5:-}"
 page="${6:-1}"
 confirm="${7:-}"
-admin_password="${8:-}"
 
-read_actions='health|connectivity|list-databases|list-users|sizes|connections|table-sizes'
+read_actions='health|list-databases|list-users|sizes|connections|table-sizes'
 write_actions='create-database|backup-now'
 name_pattern='^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$'
 
@@ -32,20 +31,13 @@ fail() {
   exit 1
 }
 
-[[ "$engine" =~ ^(mariadb|postgres|oci-mysql)$ ]] || fail "unsupported engine"
+[[ "$engine" =~ ^(mariadb|postgres)$ ]] || fail "unsupported engine"
 [[ "$action" =~ ^($read_actions|$write_actions)$ ]] || fail "unsupported action"
 [[ "$page" =~ ^[1-9][0-9]?$ ]] || fail "invalid page"
 [[ -z "$database" || "$database" =~ ^[A-Za-z][A-Za-z0-9_]{0,62}$ ]] || fail "invalid database name"
 [[ -z "$release" || "$release" =~ $name_pattern ]] || fail "invalid release"
 
-if [[ "$engine" == "oci-mysql" ]]; then
-  [[ "$target" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,253}[A-Za-z0-9])?$ ]] || fail "invalid database host"
-  [[ -n "$admin_password" ]] || fail "administrator password is required for oci-mysql"
-  [[ "$action" != "backup-now" ]] || fail "backup-now is only available for in-cluster WordPress MariaDB"
-else
-  [[ "$target" =~ $name_pattern ]] || fail "invalid namespace"
-fi
-[[ "$engine" == "oci-mysql" || "$action" != "connectivity" ]] || fail "connectivity is only available for oci-mysql"
+[[ "$target" =~ $name_pattern ]] || fail "invalid namespace"
 [[ "$engine" != "postgres" || "$action" != "backup-now" ]] || fail "backup-now is only available for in-cluster WordPress MariaDB"
 
 for required_command in awk jq; do
@@ -66,13 +58,11 @@ export KUBECONFIG="${KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
 #==============================================================================
 
 if [[ "$action" =~ ^($write_actions)$ ]]; then
-  confirmation_scope="$target"
-  [[ "$engine" != "oci-mysql" ]] || confirmation_scope="oci-mysql"
   if [[ "$action" == "create-database" ]]; then
     [[ -n "$database" ]] || fail "a database name is required"
-    expected_confirmation="$action:$confirmation_scope/$database"
+    expected_confirmation="$action:$target/$database"
   else
-    expected_confirmation="$action:$confirmation_scope"
+    expected_confirmation="$action:$target"
   fi
   [[ "$confirm" == "$expected_confirmation" ]] || fail "confirmation must equal $expected_confirmation"
 fi
@@ -83,7 +73,6 @@ fi
 
 mysql_sql() {
   case "$action" in
-    connectivity) printf 'SELECT 1' ;;
     health) printf "SHOW GLOBAL STATUS WHERE Variable_name IN ('Uptime','Threads_connected','Max_used_connections','Questions','Slow_queries','Aborted_connects')" ;;
     list-databases) printf 'SELECT schema_name FROM information_schema.schemata ORDER BY schema_name' ;;
     list-users) printf 'SELECT user, host FROM mysql.user ORDER BY user, host' ;;
@@ -122,12 +111,6 @@ IFS= read -r -d '' postgres_remote_script <<'REMOTE' || true
 exec psql -U "$POSTGRES_USER" -d "$1" --no-align --field-separator ' | ' -c "$0"
 REMOTE
 
-IFS= read -r -d '' mysql_remote_script <<'REMOTE' || true
-IFS= read -r MYSQL_PWD
-export MYSQL_PWD
-exec mysql -h "$1" -u mysqladmin --batch -e "$0"
-REMOTE
-
 run_mariadb() {
   "${kubectl_command[@]}" exec --namespace "$target" mariadb-0 -- sh -c \
     "$mariadb_remote_script" "$(mysql_sql)"
@@ -138,29 +121,6 @@ run_postgres() {
   [[ -n "$database" && "$action" == "table-sizes" ]] || database="postgres"
   "${kubectl_command[@]}" exec --namespace "$target" "$release-postgres-0" -- sh -c \
     "$postgres_remote_script" "$(postgres_sql)" "$database"
-}
-
-check_mysql_port() {
-  if timeout 8 bash -c "exec 3<>/dev/tcp/$target/3306" 2>/dev/null; then
-    printf 'mysql_tcp=reachable %s:3306\n' "$target"
-  else
-    printf 'mysql_tcp=unreachable %s:3306 from the K3s host\n' "$target"
-    return 1
-  fi
-}
-
-run_oci_mysql() {
-  check_mysql_port || return 1
-  [[ "$action" != "connectivity" ]] || return 0
-  local client_status=0
-  printf '%s\n' "$admin_password" | "${kubectl_command[@]}" run "database-ops-$RANDOM" \
-    --namespace default --rm --stdin --restart=Never --image=mysql:8.4 \
-    --pod-running-timeout=4m \
-    --command -- sh -c "$mysql_remote_script" "$(mysql_sql)" "$target" 2>&1 || client_status=$?
-  if (( client_status != 0 )); then
-    printf 'mysql_client_exit=%s\n' "$client_status"
-    return "$client_status"
-  fi
 }
 
 run_backup() {
@@ -178,7 +138,6 @@ run_action() {
   case "$engine" in
     mariadb) run_mariadb ;;
     postgres) run_postgres ;;
-    oci-mysql) run_oci_mysql ;;
   esac
 }
 
