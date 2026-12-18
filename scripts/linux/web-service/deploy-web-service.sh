@@ -58,12 +58,26 @@ if [[ -n "$runtime_secrets" ]]; then
 fi
 
 #==============================================================================
+# OPTIONAL RELEASE DATABASE PASSWORD
+#==============================================================================
+
+database_password=""
+if [[ -n "$runtime_secrets" ]]; then
+  database_password=$(jq -r '.POSTGRES_PASSWORD // ""' <<< "$runtime_secrets")
+fi
+if [[ -n "$database_password" ]]; then
+  [[ "$database_password" =~ ^[A-Za-z0-9]{24,128}$ ]] || fail 'POSTGRES_PASSWORD must be 24 to 128 letters or digits.'
+  jq -e 'has("DATABASE_URL") | not' <<< "$runtime_secrets" >/dev/null || fail 'DATABASE_URL is generated when POSTGRES_PASSWORD is set.'
+fi
+
+#==============================================================================
 # CLUSTER TOOLING AND TEMPORARY WORKSPACE
 #==============================================================================
 
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 helm_version=v3.17.3
 helm_sha256=7944e3defd386c76fd92d9e6fec5c2d65a323f6fadc19bfb5e704e3eee10348e
+postgres_image=docker.io/library/postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
 namespace="$release"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -73,7 +87,7 @@ kubectl() {
 }
 
 if [[ "$mode" == status ]]; then
-  kubectl get deployment,service,ingress,pods --namespace "$namespace"
+  kubectl get deployment,statefulset,service,ingress,persistentvolumeclaim,pods --namespace "$namespace"
   exit 0
 fi
 
@@ -99,6 +113,16 @@ if [[ -n "$data_volume_size" ]]; then
 fi
 
 #==============================================================================
+# OPTIONAL POSTGRESQL WITH A RETAINED VOLUME CLAIM
+#==============================================================================
+
+database_arguments=(--set database.enabled=false)
+if [[ -n "$database_password" ]]; then
+  database_arguments=(--set database.enabled=true --set-string database.image="$postgres_image" \
+    --set database.existingSecret="$release-database")
+fi
+
+#==============================================================================
 # PINNED AND VERIFIED SHARED CHART
 #==============================================================================
 
@@ -109,7 +133,8 @@ printf '%s  %s\n' "$chart_sha256" "$archive" | sha256sum --check --status
 
 if [[ "$mode" == validate ]]; then
   helm template "$release" "$archive" --namespace "$namespace" \
-    --set image="$image" --set runtimeSecret="$release-runtime" "${data_volume_arguments[@]}" >/dev/null
+    --set image="$image" --set runtimeSecret="$release-runtime" "${data_volume_arguments[@]}" \
+    "${database_arguments[@]}" >/dev/null
   printf 'web_service=validated\n'
   exit 0
 fi
@@ -121,7 +146,13 @@ fi
 kubectl create namespace "$namespace" --dry-run=client --output yaml | kubectl apply --filename - >/dev/null
 printf 'NEXT_PUBLIC_SITE_URL=%s\n' "$site_url" > "$work/runtime.env"
 if [[ -n "$runtime_secrets" ]]; then
-  jq -r 'to_entries[] | "\(.key)=\(.value)"' <<< "$runtime_secrets" >> "$work/runtime.env"
+  jq -r 'to_entries[] | select(.key != "POSTGRES_PASSWORD") | "\(.key)=\(.value)"' <<< "$runtime_secrets" >> "$work/runtime.env"
+fi
+if [[ -n "$database_password" ]]; then
+  printf 'DATABASE_URL=postgresql://app:%s@%s-postgres:5432/app\n' "$database_password" "$release" >> "$work/runtime.env"
+  printf 'POSTGRES_PASSWORD=%s\n' "$database_password" > "$work/database.env"
+  kubectl create secret generic "$release-database" --namespace "$namespace" \
+    --from-env-file="$work/database.env" --dry-run=client --output yaml | kubectl apply --filename - >/dev/null
 fi
 runtime_hash=$(sha256sum "$work/runtime.env" | cut -d' ' -f1)
 previous_hash=$(kubectl get secret "$release-runtime" --namespace "$namespace" \
@@ -164,7 +195,7 @@ helm upgrade --install "$release" "$archive" --namespace "$namespace" \
   --set readinessPath="$readiness_path" \
   --set runAsUser="$run_as_user" \
   --set runAsGroup="$run_as_user" \
-  --set database.enabled=false \
+  "${database_arguments[@]}" \
   --set migration.enabled=false \
   --set ingress.enabled=true \
   --set ingress.hostname="$hostname" \
